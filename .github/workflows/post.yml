@@ -32,7 +32,12 @@ jobs:
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
           PAGES_BASE: https://creatonik123.github.io/rooh-publisher/
           MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'post' }}
-        run: python post.py --"$MODE"
+        run: |
+          if [ -z "$IG_TOKEN" ] && [ "${{ github.event_name }}" = "schedule" ]; then
+            echo "IG_TOKEN secret not set yet; skipping scheduled run."
+            exit 0
+          fi
+          python post.py --"$MODE"
 
       - name: Commit posted.json if it changed
         if: always()
