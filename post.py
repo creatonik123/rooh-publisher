@@ -26,6 +26,7 @@ POSTED_FILE = os.path.join(HERE, "posted.json")
 
 POLL_INTERVAL_S = 15
 POLL_MAX_S = 600  # about 10 minutes
+WAIT_MAX_S = 5 * 3600  # GitHub drops many cron runs, so an early run waits for an item due this soon
 
 TOKEN = os.environ.get("IG_TOKEN", "").strip()
 PAGES_BASE = os.environ.get("PAGES_BASE", "").strip() or DEFAULT_PAGES_BASE
@@ -169,10 +170,22 @@ def publish(item):
     return media_id, info.get("permalink"), info.get("is_ai_generated")
 
 
+def wait_for_next(schedule, done, now):
+    """If nothing is due yet but an item is due within WAIT_MAX_S, sleep until it is due."""
+    times = [datetime.fromisoformat(i["publish_at"]) for i in schedule if i["id"] not in done]
+    if not times:
+        return
+    wait = (min(times) - now).total_seconds()
+    if 0 < wait <= WAIT_MAX_S:
+        log(f"Next item is due in {int(wait)}s; waiting.")
+        time.sleep(wait + 1)
+
+
 def post():
     schedule = load_json(SCHEDULE_FILE, [])
     posted = load_json(POSTED_FILE, [])
     done = {p["id"] for p in posted}
+    wait_for_next(schedule, done, datetime.now(timezone.utc))
     now = datetime.now(timezone.utc)
 
     due = [i for i in schedule if i["id"] not in done and datetime.fromisoformat(i["publish_at"]) <= now]

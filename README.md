@@ -5,7 +5,7 @@ Auto-posts scheduled Reels to Instagram @rooh.reflects using the Instagram Graph
 - `media/` holds the videos and covers. GitHub Pages serves them so Instagram can fetch them.
 - `schedule.json` lists what to post and when.
 - `post.py` posts every item whose `publish_at` time has passed and is not yet in `posted.json`, with the AI info label (`is_ai_generated=true`) when `ai_label` is true.
-- `.github/workflows/post.yml` runs every 15 minutes and commits `posted.json` after a post.
+- `.github/workflows/post.yml` is set to run every 15 minutes (GitHub skips many of these, so a run waits for any item due within 5 hours) and commits `posted.json` after a post.
 
 The token lives only in the repo secret `IG_TOKEN`.
 

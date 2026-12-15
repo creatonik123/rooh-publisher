@@ -2,7 +2,7 @@ name: post
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "7,22,37,52 * * * *"  # off the busy quarter hours
   workflow_dispatch:
     inputs:
       mode:
@@ -23,7 +23,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 350  # post.py may wait up to 5 hours for the next item
     steps:
       - uses: actions/checkout@v4
 
@@ -50,6 +50,7 @@ jobs:
           if [ -f posted.json ] && [ -n "$(git status --porcelain -- posted.json)" ]; then
             git add posted.json
             git commit -m "record posted item"
+            git pull --rebase
             git push
           else
             echo "posted.json unchanged"
