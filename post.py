@@ -27,6 +27,8 @@ POSTED_FILE = os.path.join(HERE, "posted.json")
 POLL_INTERVAL_S = 15
 POLL_MAX_S = 600  # about 10 minutes
 WAIT_MAX_S = 5 * 3600  # GitHub drops many cron runs, so an early run waits for an item due this soon
+RUN_BUDGET_S = 5 * 3600 + 20 * 60  # one run keeps posting/waiting this long (job timeout is 350 min)
+MIN_GAP_S = 75 * 60  # late items are spread out, never posted back to back
 
 TOKEN = os.environ.get("IG_TOKEN", "").strip()
 PAGES_BASE = os.environ.get("PAGES_BASE", "").strip() or DEFAULT_PAGES_BASE
@@ -115,9 +117,10 @@ def already_on_instagram(caption):
 def publish(item):
     item_id = item["id"]
     video_url = PAGES_BASE + item["video"]
-    cover_url = PAGES_BASE + item["cover"]
+    cover_url = PAGES_BASE + item["cover"] if item.get("cover") else None
 
-    for u, want in ((video_url, "video/mp4"), (cover_url, "image/jpeg")):
+    checks = [(video_url, "video/mp4")] + ([(cover_url, "image/jpeg")] if cover_url else [])
+    for u, want in checks:
         status, ctype = head_ok(u)
         if status != 200 or want not in ctype:
             raise Fail(f"[{item_id}] media not reachable as {want}: {u} (status {status}, type {ctype})")
@@ -125,10 +128,11 @@ def publish(item):
     params = {
         "media_type": "REELS",
         "video_url": video_url,
-        "cover_url": cover_url,
         "caption": item["caption"],
         "share_to_feed": "true",
     }
+    if cover_url:
+        params["cover_url"] = cover_url
     if item.get("ai_label"):
         # AI info label, self-disclosed at publish time (Instagram Platform changelog, June 22, 2026).
         params["is_ai_generated"] = "true"
@@ -170,50 +174,31 @@ def publish(item):
     return media_id, info.get("permalink"), info.get("is_ai_generated")
 
 
-def wait_for_next(schedule, done, now):
-    """If nothing is due yet but an item is due within WAIT_MAX_S, sleep until it is due."""
-    times = [datetime.fromisoformat(i["publish_at"]) for i in schedule if i["id"] not in done]
-    if not times:
-        return
-    wait = (min(times) - now).total_seconds()
-    if 0 < wait <= WAIT_MAX_S:
-        log(f"Next item is due in {int(wait)}s; waiting.")
-        time.sleep(wait + 1)
-
-
-def insights():
-    """Read-only: print basic numbers and insights for recent media. Posts nothing."""
-    res = graph("GET", f"{IG_USER_ID}/media",
-                {"fields": "id,permalink,timestamp,like_count,comments_count,caption", "limit": "50"})
-    metrics = "reach,views,saved,shares,likes,comments,total_interactions,ig_reels_avg_watch_time,ig_reels_video_view_total_time"
-    for m in res.get("data", []):
-        row = {"id": m.get("id"), "time": m.get("timestamp"), "permalink": m.get("permalink"),
-               "likes": m.get("like_count"), "comments": m.get("comments_count"),
-               "caption": (m.get("caption") or "")[:60]}
-        try:
-            ins = graph("GET", f"{m['id']}/insights", {"metric": metrics})
-            for d in ins.get("data", []):
-                vals = d.get("values") or [{}]
-                row[d.get("name")] = vals[0].get("value")
-        except Fail as e:
-            row["insights_error"] = str(e)[:300]
-        log("INSIGHT " + json.dumps(row, ensure_ascii=False))
-
-
 def post():
+    """Post due items one at a time. Late items are spaced MIN_GAP_S apart.
+    The run keeps going (sleeping) for up to RUN_BUDGET_S so skipped cron runs do not delay posts."""
     schedule = load_json(SCHEDULE_FILE, [])
     posted = load_json(POSTED_FILE, [])
-    done = {p["id"] for p in posted}
-    wait_for_next(schedule, done, datetime.now(timezone.utc))
-    now = datetime.now(timezone.utc)
-
-    due = [i for i in schedule if i["id"] not in done and datetime.fromisoformat(i["publish_at"]) <= now]
-    if not due:
-        log(f"Nothing due at {now.isoformat()} ({len(done)} already posted, {len(schedule)} scheduled).")
-        return 0
-
+    started = time.time()
+    last_post = None
     errors = 0
-    for item in sorted(due, key=lambda i: i["publish_at"]):
+    while True:
+        done = {p["id"] for p in posted}
+        pending = sorted((i for i in schedule if i["id"] not in done), key=lambda i: i["publish_at"])
+        if not pending:
+            log(f"Nothing left to post ({len(done)} posted, {len(schedule)} scheduled).")
+            break
+        item = pending[0]
+        due = datetime.fromisoformat(item["publish_at"]).timestamp()
+        go = max(due, (last_post + MIN_GAP_S) if last_post else 0)
+        wait = go - time.time()
+        if wait > 0:
+            left = RUN_BUDGET_S - (time.time() - started)
+            if wait > min(WAIT_MAX_S, left):
+                log(f"Next item {item['id']} at {item['publish_at']}; not waiting {int(wait)}s in this run.")
+                break
+            log(f"Waiting {int(wait)}s for {item['id']} ({item['publish_at']}).")
+            time.sleep(wait + 1)
         try:
             existing = already_on_instagram(item["caption"])
             if existing:
@@ -224,6 +209,7 @@ def post():
                 save_posted(posted)
                 continue
             media_id, permalink, ai_flag = publish(item)
+            last_post = time.time()
             posted.append({"id": item["id"], "media_id": media_id, "permalink": permalink,
                            "time": datetime.now(timezone.utc).isoformat()})
             save_posted(posted)
@@ -234,7 +220,7 @@ def post():
         except Fail as e:
             log(f"ERROR {e}")
             errors += 1
-            break  # stop on first failure; next scheduled run retries
+            break  # stop on first failure; next run retries
     return 1 if errors else 0
 
 
