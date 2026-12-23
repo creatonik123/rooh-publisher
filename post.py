@@ -181,6 +181,25 @@ def wait_for_next(schedule, done, now):
         time.sleep(wait + 1)
 
 
+def insights():
+    """Read-only: print basic numbers and insights for recent media. Posts nothing."""
+    res = graph("GET", f"{IG_USER_ID}/media",
+                {"fields": "id,permalink,timestamp,like_count,comments_count,caption", "limit": "50"})
+    metrics = "reach,views,saved,shares,likes,comments,total_interactions,ig_reels_avg_watch_time,ig_reels_video_view_total_time"
+    for m in res.get("data", []):
+        row = {"id": m.get("id"), "time": m.get("timestamp"), "permalink": m.get("permalink"),
+               "likes": m.get("like_count"), "comments": m.get("comments_count"),
+               "caption": (m.get("caption") or "")[:60]}
+        try:
+            ins = graph("GET", f"{m['id']}/insights", {"metric": metrics})
+            for d in ins.get("data", []):
+                vals = d.get("values") or [{}]
+                row[d.get("name")] = vals[0].get("value")
+        except Fail as e:
+            row["insights_error"] = str(e)[:300]
+        log("INSIGHT " + json.dumps(row, ensure_ascii=False))
+
+
 def post():
     schedule = load_json(SCHEDULE_FILE, [])
     posted = load_json(POSTED_FILE, [])
@@ -221,8 +240,8 @@ def post():
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "--post"
-    if mode not in ("--check", "--post"):
-        log("usage: python post.py [--check|--post]")
+    if mode not in ("--check", "--post", "--insights"):
+        log("usage: python post.py [--check|--post|--insights]")
         return 2
     if not TOKEN:
         log("ERROR: env IG_TOKEN is not set.")
@@ -230,6 +249,9 @@ def main():
     try:
         if mode == "--check":
             check()
+            return 0
+        if mode == "--insights":
+            insights()
             return 0
         return post()
     except Fail as e:
