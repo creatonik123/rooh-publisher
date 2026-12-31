@@ -180,6 +180,31 @@ def publish(item):
     return media_id, info.get("permalink"), info.get("is_ai_generated")
 
 
+def publish_story(item):
+    """Story that goes with a post. Never raises: a story problem must not affect the post."""
+    try:
+        url = PAGES_BASE + item["story"]
+        status, ctype = head_ok(url)
+        if status != 200 or "video/mp4" not in ctype:
+            raise Fail(f"story media not reachable (status {status})")
+        cid = graph("POST", f"{IG_USER_ID}/media", {"media_type": "STORIES", "video_url": url})["id"]
+        for _ in range(20):
+            code = graph("GET", cid, {"fields": "status_code"}).get("status_code")
+            if code == "FINISHED":
+                break
+            if code in ("ERROR", "EXPIRED"):
+                raise Fail(f"story container {code}")
+            time.sleep(POLL_INTERVAL_S)
+        else:
+            raise Fail("story container not ready in time")
+        sid = graph("POST", f"{IG_USER_ID}/media_publish", {"creation_id": cid}).get("id")
+        log(f"[{item['id']}] story published: {sid}")
+        return sid
+    except Exception as e:
+        log(f"STORY PROBLEM [{item['id']}] (post is fine): {type(e).__name__}: {e}")
+        return None
+
+
 def post():
     """Post due items one at a time. Late items are spaced MIN_GAP_S apart.
     The run keeps going (sleeping) for up to RUN_BUDGET_S so skipped cron runs do not delay posts."""
@@ -219,6 +244,9 @@ def post():
             posted.append({"id": item["id"], "media_id": media_id, "permalink": permalink,
                            "time": datetime.now(timezone.utc).isoformat()})
             save_posted(posted)
+            if item.get("story"):
+                posted[-1]["story_id"] = publish_story(item)
+                save_posted(posted)
             if item.get("ai_label") and ai_flag is not True:
                 log(f"ERROR [{item['id']}] posted but is_ai_generated reads back as {ai_flag!r}. "
                     f"Add the AI label by hand in the Instagram app: {permalink}")
