@@ -133,6 +133,8 @@ def publish(item):
     }
     if cover_url:
         params["cover_url"] = cover_url
+    elif item.get("thumb_offset"):
+        params["thumb_offset"] = str(item["thumb_offset"])  # cover = this moment (ms): the finished page
     if item.get("ai_label"):
         # AI info label, self-disclosed at publish time (Instagram Platform changelog, June 22, 2026).
         params["is_ai_generated"] = "true"
@@ -143,7 +145,11 @@ def publish(item):
     except Fail as e:
         if "is_ai_generated" in str(e):
             raise Fail(f"[{item_id}] API rejected the AI label parameter. NOT posting unlabeled. {e}") from None
-        raise
+        if "thumb_offset" not in params:
+            raise
+        log(f"[{item_id}] retrying without thumb_offset: {e}")
+        params.pop("thumb_offset")
+        created = graph("POST", f"{IG_USER_ID}/media", params)
     log(f"[{item_id}] container response: {json.dumps(created)}")
     container = created.get("id")
     if not container:
